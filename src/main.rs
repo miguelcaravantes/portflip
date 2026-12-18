@@ -1,3 +1,6 @@
+mod iqunix;
+mod logitech;
+
 use rune::{App, AppSpec, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 use std::{env, process::Command, sync::mpsc};
 
@@ -5,6 +8,8 @@ use std::{env, process::Command, sync::mpsc};
 enum Input {
     Linux = 208,
     Mac = 209,
+    Switch = 145,
+    Hdmi1 = 144,
 }
 
 fn run(command: &mut Command) -> Result<String, String> {
@@ -42,7 +47,7 @@ fn current() -> Result<Input, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn switch(input: Input) -> Result<(), String> {
+fn switch_monitor(input: Input) -> Result<(), String> {
     run(ddc().args([
         "--i2c-source-addr=0x50",
         "--noverify",
@@ -50,6 +55,9 @@ fn switch(input: Input) -> Result<(), String> {
         "f4",
         &(input as u8).to_string(),
     ]))?;
+    if matches!(input, Input::Switch | Input::Hdmi1) {
+        return Ok(());
+    }
     for _ in 0..5 {
         std::thread::sleep(std::time::Duration::from_secs(1));
         if current() == Ok(input) {
@@ -77,7 +85,7 @@ fn mac_serial(list: &str) -> Result<&str, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn switch(input: Input) -> Result<(), String> {
+fn switch_monitor(input: Input) -> Result<(), String> {
     let tool = env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("m1ddc");
@@ -91,6 +99,37 @@ fn switch(input: Input) -> Result<(), String> {
         &(input as u8).to_string(),
     ]))?;
     Ok(())
+}
+
+fn switch(input: Input) -> Result<(), String> {
+    let result = switch_monitor(input).and_then(|()| {
+        logitech::follow(input)
+            .map_err(|e| format!("Monitor command sent, but Logitech switching failed: {e}"))
+    });
+    if let Err(error) = &result {
+        notify(error);
+    }
+    result
+}
+
+fn notify(message: &str) {
+    eprintln!("{message}");
+    #[cfg(target_os = "linux")]
+    let _ = Command::new("notify-send")
+        .args(["Portflip", message])
+        .status();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title \"Portflip\"",
+            "-e",
+            "end run",
+            message,
+        ])
+        .status();
 }
 
 fn icon() -> TrayIcon {
@@ -118,10 +157,6 @@ fn worker() -> mpsc::Sender<Input> {
         for input in receive {
             if let Err(e) = switch(input) {
                 eprintln!("{e}");
-                #[cfg(target_os = "linux")]
-                let _ = Command::new("notify-send").args(["Portflip", &e]).status();
-                #[cfg(target_os = "macos")]
-                let _ = Command::new("osascript").args(["-e", "display alert \"Portflip could not switch inputs\" message \"Check m1ddc display list all and the USB-C connection.\""]).status();
             }
         }
     });
@@ -136,7 +171,7 @@ fn tray() -> Result<(), String> {
     .windowless()
     .accessory();
     #[cfg(target_os = "macos")]
-    let app = app.global_shortcut("ctrl+alt+s", |send, _| {
+    let app = app.global_shortcut("ctrl+alt+semicolon", |send, _| {
         let _ = send.send(Input::Linux);
     });
     let handle = app.handle();
@@ -145,6 +180,8 @@ fn tray() -> Result<(), String> {
         .menu(vec![
             TrayItem::action("mac", "Mac · USB-C"),
             TrayItem::action("linux", "Linux · DisplayPort"),
+            TrayItem::action("switch", "Nintendo Switch 2 · HDMI 2"),
+            TrayItem::action("hdmi1", "TV box · HDMI 1"),
             TrayItem::Separator,
             TrayItem::action("quit", "Quit Portflip"),
         ]);
@@ -165,12 +202,19 @@ fn tray() -> Result<(), String> {
                 "mac" => handle.update(|send, _| {
                     let _ = send.send(Input::Mac);
                 }),
+                "switch" => handle.update(|send, _| {
+                    let _ = send.send(Input::Switch);
+                }),
+                "hdmi1" => handle.update(|send, _| {
+                    let _ = send.send(Input::Hdmi1);
+                }),
                 "quit" => handle.quit(),
                 _ => (),
             }
         }
     })
     .map_err(|e| e.to_string())?;
+    iqunix::start();
     app.run();
     drop(tray);
     Ok(())
@@ -181,6 +225,8 @@ fn main() -> Result<(), String> {
         [] => tray(),
         [arg] if arg == "linux" => switch(Input::Linux),
         [arg] if arg == "mac" => switch(Input::Mac),
+        [arg] if arg == "switch" => switch(Input::Switch),
+        [arg] if arg == "hdmi1" => switch(Input::Hdmi1),
         #[cfg(target_os = "linux")]
         [arg] if arg == "status" => {
             println!("{:?}", current()?);
@@ -189,9 +235,12 @@ fn main() -> Result<(), String> {
         #[cfg(target_os = "linux")]
         [arg] if arg == "toggle" => switch(match current()? {
             Input::Linux => Input::Mac,
-            Input::Mac => Input::Linux,
+            Input::Mac | Input::Switch | Input::Hdmi1 => Input::Linux,
         }),
-        _ => Err("Usage: portflip [linux|mac] (Linux also supports status and toggle)".into()),
+        _ => Err(
+            "Usage: portflip [linux|mac|switch|hdmi1] (Linux also supports status and toggle)"
+                .into(),
+        ),
     }
 }
 

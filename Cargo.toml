@@ -7,7 +7,14 @@ edition = "2024"
 debug = 0
 
 [dependencies]
+serde_json = "1"
 rune = { default-features = false, features = ["dbus", "metal-backend"], git = "https://github.com/anomalyco/rune", rev = "58a6520bbda704a988122a1c254a69799339279a" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["event", "fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "58a6520bbda704a988122a1c254a69799339279a" }
