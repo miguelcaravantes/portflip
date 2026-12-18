@@ -1,0 +1,17 @@
+[package]
+name = "portflip"
+version = "0.1.0"
+edition = "2024"
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+rune = { default-features = false, features = ["dbus", "metal-backend"], git = "https://github.com/anomalyco/rune", rev = "58a6520bbda704a988122a1c254a69799339279a" }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "58a6520bbda704a988122a1c254a69799339279a" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "58a6520bbda704a988122a1c254a69799339279a" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "58a6520bbda704a988122a1c254a69799339279a" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "58a6520bbda704a988122a1c254a69799339279a" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "58a6520bbda704a988122a1c254a69799339279a" }

@@ -1,0 +1,11 @@
+{
+  "id": "portflip",
+  "name": "Portflip",
+  "description": "Switch the LG between DisplayPort and USB-C",
+  "version": "0.1.0",
+  "author": "Miguel Caravantes",
+  "type": "widget",
+  "capabilities": ["dankbar-widget"],
+  "component": "./Portflip.qml",
+  "icon": "desktop_windows"
+}
