@@ -54,6 +54,13 @@ fn arrive(location: &Mutex<Option<Input>>) -> bool {
         != Some(HERE)
 }
 
+fn monitor_failed(location: &Mutex<Option<Input>>) {
+    let mut location = location.lock().unwrap_or_else(|e| e.into_inner());
+    if *location == Some(HERE) {
+        *location = None;
+    }
+}
+
 fn request(config: &Config) -> Result<(), String> {
     let address = config
         .peer
@@ -78,10 +85,23 @@ fn request(config: &Config) -> Result<(), String> {
     }
 }
 
-fn arrived(location: &Mutex<Option<Input>>, config: &Config) {
+#[cfg(target_os = "linux")]
+fn recover_after_resume(resumed: bool, read: impl FnOnce() -> Result<Input, String>) -> bool {
+    resumed && read() == Ok(PEER)
+}
+
+fn arrived(location: &Mutex<Option<Input>>, config: &Config, resumed: bool) {
     if !arrive(location) {
+        #[cfg(target_os = "macos")]
         return;
+        #[cfg(target_os = "linux")]
+        if !recover_after_resume(resumed, super::current) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        eprintln!("IQUNIX: recovering a missed display handoff after resume");
     }
+    let _ = resumed;
     let monitor = thread::spawn(|| switch_monitor(HERE));
     if let Err(error) = request(config) {
         notify(&format!(
@@ -89,6 +109,7 @@ fn arrived(location: &Mutex<Option<Input>>, config: &Config) {
         ));
     }
     if let Ok(Err(error)) = monitor.join() {
+        monitor_failed(location);
         notify(&format!(
             "IQUNIX arrived, but the monitor didn't switch: {error}"
         ));
@@ -177,10 +198,17 @@ fn present() -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
+fn suspended_seconds() -> i64 {
+    use rustix::time::{ClockId, clock_gettime};
+    clock_gettime(ClockId::Boottime).tv_sec - clock_gettime(ClockId::Monotonic).tv_sec
+}
+
 /// Calls `on_arrival` when the MG75 links to the receiver. Joining and leaving both send an
 /// all-zero report without a key press before it; only a live VIA reply tells them apart.
 #[cfg(target_os = "linux")]
-fn watch(on_arrival: impl Fn()) {
+fn watch(on_arrival: impl Fn(bool)) {
+    let mut last_suspend = suspended_seconds();
     loop {
         let keyboard = open_interface(
             "usb-Telink_IQUNIX_2.4GHz-hidraw",
@@ -198,7 +226,10 @@ fn watch(on_arrival: impl Fn()) {
                         let linked = present();
                         eprintln!("IQUNIX release burst; linked to receiver: {linked}");
                         if linked {
-                            on_arrival();
+                            let suspended = suspended_seconds();
+                            let resumed = suspended - last_suspend > 1;
+                            last_suspend = suspended;
+                            on_arrival(resumed);
                         }
                     }
                     released = zero;
@@ -243,13 +274,13 @@ fn present() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn watch(on_arrival: impl Fn()) {
+fn watch(on_arrival: impl Fn(bool)) {
     let mut was = present();
     loop {
         thread::sleep(Duration::from_millis(150));
         let now = present();
         if now && !was {
-            on_arrival();
+            on_arrival(false);
         }
         was = now;
     }
@@ -277,7 +308,7 @@ pub fn start() {
     let location = Arc::new(Mutex::new(present().then_some(HERE)));
     let (server_config, server_location) = (config.clone(), location.clone());
     thread::spawn(move || serve(listener, &server_config, &server_location));
-    thread::spawn(move || watch(|| arrived(&location, &config)));
+    thread::spawn(move || watch(|resumed| arrived(&location, &config, resumed)));
 }
 
 #[cfg(test)]
@@ -306,6 +337,27 @@ mod tests {
         assert!(!authorized(&format!("{SECRET} comes\n"), SECRET));
         assert!(!authorized("x come\n", SECRET));
         assert!(!authorized("", SECRET));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resume_only_recovers_when_the_display_is_still_on_the_peer() {
+        assert!(!recover_after_resume(false, || panic!("unexpected query")));
+        assert!(!recover_after_resume(true, || Ok(HERE)));
+        assert!(!recover_after_resume(true, || Err("unavailable".into())));
+        assert!(recover_after_resume(true, || Ok(PEER)));
+    }
+
+    #[test]
+    fn failed_monitor_switch_allows_another_arrival_without_forgetting_the_peer() {
+        let location = Mutex::new(None);
+        assert!(arrive(&location));
+        monitor_failed(&location);
+        assert!(arrive(&location));
+
+        *location.lock().unwrap() = Some(PEER);
+        monitor_failed(&location);
+        assert_eq!(*location.lock().unwrap(), Some(PEER));
     }
 
     #[test]
